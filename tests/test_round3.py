@@ -361,7 +361,8 @@ def test_recordings_play_from_the_local_endpoint():
         assert url.startswith(f"http://127.0.0.1:{bridge.port}/rec/{bridge.secret}/") and url.endswith("/index.ffconcat")
         folder = url.rsplit("/", 1)[0]
         r = requests.get(url, timeout=5)
-        assert r.text == "ffconcat version 1.0\nfile '0.mp4'\nfile '1.mp4'\nfile '2.mp4'\n"
+        assert r.text.splitlines() == ["ffconcat version 1.0", "file '0.mp4'", "duration 3.000000",
+                                       "file '1.mp4'", "duration 3.000000", "file '2.mp4'", "duration 3.000000"]
         for n, film in enumerate(films):
             r = requests.get(f"{folder}/{n}.mp4", timeout=5)
             assert r.status_code == 200 and r.content == film and r.headers["Content-Type"] == "video/mp4"

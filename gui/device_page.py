@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QColorDialog, QFrame, QGridLayout, 
 
 from xc.camera import (fetch_cloud_stream, is_battery_camera, list_events, live_options, supports_go2rtc,
                        wake)
-from xc.catalog import category, fill
+from xc.catalog import classify, fill
 from xc.cloud import CloudAuthError, friendly
 from xc.device import DeviceOffline, NeedsSignIn
 from xc.summary import LegacySummary, Summary
@@ -21,6 +21,7 @@ from xc.vacuum_map import supports_map
 
 from .controls import ask_action_inputs, muted, run_dialog
 from .hub import OFFLINE_TEXT
+from .icons import DeviceIcon
 from .settings_panel import SettingsPanel
 from .theme import PowerButton, repolish
 from .workers import run_task
@@ -195,7 +196,8 @@ class DevicePage(QWidget):
         self.cards: list = []          # SettingsPanel(s) needing every value
         self._polling = False
         self._fails = 0
-        self.cat, icon, _label = category(info.get("model", ""))
+        kind = classify(info.get("model", ""), info.get("urn", ""))
+        self.cat = kind.key
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -264,10 +266,8 @@ class DevicePage(QWidget):
         hero, hlay = section("")
         hrow = QHBoxLayout()
         hrow.setSpacing(18)
-        self.hero_icon = QLabel(icon)
-        self.hero_icon.setObjectName("HeroIcon")
-        self.hero_icon.setFixedSize(80, 80)
-        self.hero_icon.setAlignment(Qt.AlignCenter)
+        self.hero_icon = DeviceIcon(kind.icon, 80)
+        self.hero_icon.setToolTip(kind.label)
         hrow.addWidget(self.hero_icon)
         tcol = QVBoxLayout()
         tcol.setSpacing(4)
@@ -477,6 +477,11 @@ class DevicePage(QWidget):
                 others = ", ".join(self.LIVE_LABEL[k] for k in kinds[1:])
                 text += f" If that fails, XiControl tries: {others}."
             lay.addWidget(muted(text))
+        from .camera_view import open_recording_file
+        local = QPushButton("Open video file…")
+        local.setCursor(Qt.PointingHandCursor)
+        local.clicked.connect(lambda: open_recording_file(self.window()))
+        lay.addWidget(local, 0, Qt.AlignLeft)
         if self.ctl.cloud_possible():
             sep = QFrame()
             sep.setObjectName("Sep")
@@ -622,17 +627,19 @@ class DevicePage(QWidget):
     def _build_legacy(self, s: LegacySummary):
         prof = s.profile
         self.power.setVisible(bool(prof.get("power")))
-        for title, method, template, options in prof["choices"]:
+        for title, method, template, options, *rest in prof["choices"]:
             card, lay = section(title)
             grid = ModeGrid([(v, t) for v, t in options])
             grid.chosen.connect(lambda v, m=method, t=template, ti=title:
                                 self.raw(m, fill(t, v), f"{ti} changed"))
             lay.addWidget(grid)
+            if rest and rest[0]:      # the reading that says which one is chosen now
+                self.updaters.append(lambda vals, k=rest[0], w=grid: k in vals and w.set_value(vals[k]))
             self.dynamic.addWidget(card)
         if prof["sliders"]:
             card, lay = section("")
-            for title, method, lo, hi, template, key in prof["sliders"]:
-                unit = "%" if key == "bright" else ("K" if key == "ct" else "")
+            for title, method, lo, hi, template, key, *rest in prof["sliders"]:
+                unit = rest[0] if rest else ("%" if key == "bright" else ("K" if key == "ct" else ""))
                 sl = BigSlider(title, lo, hi, 1, lambda v, u=unit: f"{v} {u}".strip())
                 sl.changed.connect(lambda v, m=method, t=template, ti=title: self.raw(m, fill(t, v), f"{ti} → {v}"))
                 lay.addWidget(sl)
@@ -653,18 +660,14 @@ class DevicePage(QWidget):
             lay.addLayout(grid)
             self.dynamic.addWidget(card)
         stats = []
-        for key, title, mapping, unit in prof["fields"][1:]:
+        for key, title, mapping, unit in prof["fields"]:
+            if key == s.power_key() or key == prof["fields"][0][0]:
+                continue             # the power button and the status line show these
+
             def fmt(vals, k=key, mp=mapping, u=unit):
-                if k not in vals:
+                if vals.get(k) in (None, ""):
                     return "—"
-                v = vals[k]
-                if mp == "area" and isinstance(v, (int, float)):
-                    return f"{v / 1_000_000:.1f} m²"
-                if isinstance(mp, dict):
-                    return str(mp.get(v, v))
-                if u == "s" and isinstance(v, (int, float)):
-                    return f"{int(v) // 60} min"
-                return f"{v} {u}".strip()
+                return LegacySummary.field_text(vals[k], mp, u)
             stats.append((title, fmt))
         if stats:
             self.dynamic.addWidget(self._stats(stats))
@@ -757,7 +760,7 @@ class DevicePage(QWidget):
                               (st.error if st.error else self._sub_text()))
         self.power.set_state(on if st.online else None)
         self.power.setEnabled(st.online is not False)
-        repolish(self.hero_icon, "HeroIconOn" if (on or (on is None and st.online)) else "HeroIcon")
+        self.hero_icon.set_on(bool(on or (on is None and st.online)), dim=st.online is False)
         for fn in self.updaters:
             fn(values)
         for c in self.cards:
@@ -884,6 +887,13 @@ class DevicePage(QWidget):
         """Opens the live view with every way this camera offers, best first."""
         from .camera_view import CameraWindow
         main, did = self.main, self.did
+        for viewer in main.findChildren(CameraWindow):
+            if viewer.property("camera_id") == did and not viewer._closing:
+                if viewer.isMinimized():
+                    viewer.showNormal()
+                viewer.raise_()
+                viewer.activateWindow()
+                return
         spec = self.hub.state(did).spec
         kinds = live_options(self.info, spec, self.ctl.on_local_network())
         via_go2rtc = [k for k in kinds if k in ("webrtc", "p2p")]
@@ -908,7 +918,9 @@ class DevicePage(QWidget):
         if not kinds:
             return
         sources = [self._live_source(k, spec) for k in kinds]
-        CameraWindow(self.info.get("name", "Camera"), sources, self.window()).show()
+        viewer = CameraWindow(self.info.get("name", "Camera"), sources, self.window())
+        viewer.setProperty("camera_id", did)
+        viewer.show()
 
     def _live_source(self, kind: str, spec):
         from .camera_view import Source
@@ -922,9 +934,14 @@ class DevicePage(QWidget):
             return Source(label, lambda: fetch_cloud_stream(ctl, spec), "10-20 s behind")
         cloud, cams = main.cloud, main.camera_list()
         if kind == "webrtc":
+            def release():
+                session = main.bridge.detach_session(did)
+                if session:
+                    run_task(main.bridge.finish_session, did, session)
+
             return Source(label, lambda: main.go2rtc.stream_url(cloud, cams, did, "webrtc"), "direct from the camera",
                           detail=lambda: main.bridge.errors.get(did),
-                          closed=lambda: run_task(main.bridge.close_session, did))
+                          closed=release)
 
         def local():
             wake(cloud, did, model, spec)  # doorbells and battery cameras sleep

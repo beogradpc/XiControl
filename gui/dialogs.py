@@ -527,9 +527,10 @@ class ScanDialog(QDialog):
         self.resize(720, 440)
         self.cloud = cloud
         self.known = {}
+        self.known_list = list(known)
         for d in known:
             try:
-                self.known[int(str(d.get("did")))] = d
+                self.known[int(str(d.get("did"))) & 0xFFFFFFFF] = d   # a device answers with 32 bits of its ID
             except ValueError:
                 pass
         self.updates: dict[str, str] = {}  # did -> new ip
@@ -559,8 +560,9 @@ class ScanDialog(QDialog):
         self.again.setEnabled(False)
         self.table.setRowCount(0)
         self.status.setText("Searching for devices… (allow access if Windows Firewall asks)")
-        from .net import broadcast_targets
-        run_task(miio.discover, 4.0, targets=broadcast_targets(), on_done=self._found,
+        from .net import broadcast_targets, sweep_targets
+        run_task(miio.discover, 4.0, targets=broadcast_targets(), sweep=sweep_targets(self.known_list),
+                 on_done=self._found,
                  on_error=lambda e: (self.status.setText(f"⚠ {e}"), self.again.setEnabled(True)), owner=self)
 
     def _found(self, found: dict):
@@ -569,7 +571,7 @@ class ScanDialog(QDialog):
         for ip, dev_id in sorted(found.items(), key=lambda x: tuple(int(p) for p in x[0].split("."))):
             r = self.table.rowCount()
             self.table.insertRow(r)
-            k = self.known.get(dev_id)
+            k = self.known.get(dev_id & 0xFFFFFFFF)
             if k:
                 n_known += 1
                 text = k.get("name", "")
@@ -596,11 +598,11 @@ class ScanDialog(QDialog):
         by_id = {}
         for d in devices:
             try:
-                by_id[int(str(d["did"]))] = d
+                by_id[int(str(d["did"])) & 0xFFFFFFFF] = d
             except ValueError:
                 pass
         for r in range(self.table.rowCount()):
-            dev_id = int(self.table.item(r, 1).text())
+            dev_id = int(self.table.item(r, 1).text()) & 0xFFFFFFFF
             if dev_id in self.known:
                 continue
             d = by_id.get(dev_id)

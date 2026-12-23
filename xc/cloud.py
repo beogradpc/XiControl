@@ -677,6 +677,8 @@ class XiaomiCloud:
                 "home_id": home_of.get(did, ("", ""))[0],
                 "home": home_of.get(did, ("", ""))[1],
             })
+            if d.get("spec_type"):                            # what kind of device it is, as Xiaomi describes it
+                out[-1]["urn"] = str(d["spec_type"])
         out.sort(key=lambda x: (x["room"], x["name"].lower()))
         return out
 
