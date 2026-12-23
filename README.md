@@ -42,12 +42,22 @@ updated whenever `requirements.txt` changes.
 
 ## Using it
 
-- **Home screen** – every device is a tile showing its status (e.g. *On · Auto*, *Charging · 87% battery*).
-  Tap the round button on a tile to switch it on/off; filter by room with the chips at the top, type in the
-  **search box** to find a device by name, model or room, and tick **Online only** to hide everything that is
-  switched off. **⟳** (or F5) reads every device right away and picks up changes on your Mi account — new
-  devices are offered for import, names, rooms and addresses are brought up to date. **☾ / ☀** switches between
-  light and dark mode; **⚙** opens settings (appearance incl. "same as Windows", account, region, log).
+- **Home screen** – every device is a tile showing its status (e.g. *On · Auto*, *Charging · 87% battery*)
+  with a coloured dot (on, off, needs attention, offline). Tap the round button on a tile to switch it on/off;
+  filter by room with the chips at the top, type in the **search box** (Ctrl+F) to find a device by name,
+  model, room or kind (*sensor*, *plug*, …; capitals and accents don't matter), and tick **Online only** to hide
+  everything that is offline. **⟳** (or F5) reads every device right away and picks up changes on your Mi
+  account — new devices are offered for import, names, rooms and addresses are brought up to date. **☾ / ☀**
+  switches between light and dark mode; **⚙** opens settings (appearance incl. "same as Windows", account,
+  region, log).
+- **Groups and order (⇅)** – the tiles are grouped under headings: by **room** (the default), by **kind of
+  device** (lights, plugs & switches, air treatment, heating & cooling, vacuums, cameras, sensors, …) or not at
+  all. Within a group they are sorted by **name** (*Lamp 2* before *Lamp 10*, *Čajna kuhinja* under C), by
+  **what is on first**, or by kind; *Offline devices last* moves the unreachable ones to the end. Every heading
+  shows how many devices it has, how many are on or offline, and a **Turn all off** link for that room or kind
+  (it asks first). Tiles fill the width of the window. A battery at 15 % or less puts a **!** on the tile.
+- **Pinned devices** – *right-click → Pin to the top of the home screen* puts a device in a *Pinned* group above
+  everything else (★ on its tile), whatever the grouping.
 - **Homes** – with more than one home on your Mi account (e.g. *home* and *work*), the name at the top left is a
   picker: click it to show one home or *All homes* (XiControl remembers the choice). **Right-click** it to edit
   the home on your Mi account: rename the home, add a room, rename or delete a room (its devices stay in the
@@ -115,7 +125,8 @@ updated whenever `requirements.txt` changes.
 | **Staying signed in** | The sign-in keeps Xiaomi's long-lived key (passToken), so an expired session is renewed silently. If no devices are found in the chosen region, the other regions are searched automatically. |
 | **Auto-generated controls** | For each model the app downloads Xiaomi's public MIoT description (miot-spec.org, cached) and builds switches, sliders, mode pickers, colour pickers and action buttons from it — so new devices work without updates. |
 | **Cloud fallback** | Bluetooth/Zigbee devices behind a gateway, many cameras and speakers, or anything that doesn't answer locally, are controlled through Xiaomi's servers while you're signed in. |
-| **Older devices** | Roborock vacuums, older Yeelights and plugs that use legacy commands get a dedicated quick-control panel. |
+| **Older devices** | Devices that use legacy commands get a dedicated quick-control panel: Roborock vacuums, older Yeelights, Mi Air Purifier 1 / 2 / 2S / Pro (`zhimi.airpurifier.v1…v7, m1, m2, ma1, ma2, sa1, sa2, mc1, mc2`), Smartmi humidifiers (`zhimi.humidifier.v1, ca1, cb1, cb2`), Smartmi fans (`zhimi.fan.v2, v3, sa1, za1, za3, za4`), Philips bulbs, candles, downlights and ceiling lights, the plugs with USB (`chuangmi.plug.v1, v3`), the power strips (`qmi.powerstrip.v1`, `zimi.powerstrip.v2`, with load in W) and other plugs. |
+| **What kind of device** | The icon and the group of a device come from Xiaomi's own description of it when that is known (it is remembered), otherwise from the model name. The icons are drawn by the app (`gui/icons.py`). |
 | **Console** | Every device has a console (⋯ → Send commands) for sending any raw command (`get_properties`, `action`, `get_status`, …). |
 
 **Choosing the connection** – Automatic (LAN first, cloud fallback), Local network only or Mi cloud only:
@@ -147,7 +158,9 @@ values it remembers, so "it answered" is not proof. Devices that don't answer ar
 (up to every 5 minutes).
 
 At start-up the app scans the network (with the real netmasks, skipping VPN adapters) and fixes device IP
-addresses that changed. A scan while signed in also names the devices on your account that aren't added yet,
+addresses that changed. Many devices - and some routers and Wi-Fi extenders - never answer a broadcast, so
+**+ → Scan local network…** also asks every address of your networks one by one (networks of up to 1022
+addresses); the start-up scan does the same only when a device it knows stays silent. A scan while signed in also names the devices on your account that aren't added yet,
 so they can be imported with their token in one click.
 
 New devices are normally set up (paired) in the Xiaomi Home app on your phone; XiControl then imports them.
@@ -189,6 +202,11 @@ Cameras that are set up with a QR code can also be added from the PC (see below)
   nothing is written to disk.) Cameras without cloud storage only list their events; their videos stay on the
   camera and can be watched in the Xiaomi Home app.
 
+  Open a recording saved on this PC from the camera page with **Open video file…**, or from the home
+  page under **+ → Open camera recording…**. Local playback works offline. For a saved recording, use
+  **Pause / Resume** or Space, and use the timeline to seek when the format supports it.
+  To check the video decoder in a Windows build, run `XiControl.exe --selftest "C:\Videos\clip.mp4"`.
+  The self-test checks that the player can decode a frame and writes the result to the application log.
   The video window has sound on/off (off by default), snapshots (saved to *Pictures\XiControl*), full screen
   (double-click or F11) and reconnects by itself when the stream drops. Cameras are imported as
   "Mi cloud only", because most of them don't answer on the LAN.
@@ -244,7 +262,9 @@ xc/config.py          settings file; xc/secure.py encrypts the secrets in it (DP
 xc/log.py             log file with secrets masked
 xc/alerts.py          when a change deserves a notification; xc/autostart.py the start-with-Windows entry
 gui/tray.py           tray icon, quick switches and notifications; gui/icon.py draws the app icon
-xc/catalog.py         categories and legacy-device profiles
+xc/catalog.py         what kind of device a model is (groups, icons) and legacy-device profiles
+xc/order.py           how names and devices are sorted; gui/flow.py the layouts of the tiles
+gui/home.py           the home screen: tiles, groups, order, search; gui/icons.py draws the device icons
 gui/                  PySide6 user interface
 tests/                simulated devices (fake_device.py, fake_home.py) and the tests that use them
 ```

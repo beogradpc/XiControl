@@ -365,7 +365,7 @@ class Hub(QObject):
         elif isinstance(summ, LegacySummary) and summ.profile.get("power"):
             pw = summ.profile["power"]
             method, params = pw["on" if on else "off"]
-            st.values[pw["key"]] = pw["on_value"] if on else "off"
+            st.values[pw["key"]] = pw["on_value"] if on else pw.get("off_value", "off")
             fn, args = ctl.raw, (method, fill(params, None))
         else:
             return

@@ -27,7 +27,7 @@ set "ICON=%TEMP%\xicontrol.ico"
 
 set "MODE=--onedir"
 if /i "%~1"=="onefile" set "MODE=--onefile"
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed %MODE% --name XiControl ^
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed %MODE% --name XiControl --specpath build ^
     --icon "%ICON%" ^
     --exclude-module tkinter --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets ^
     --exclude-module PySide6.Qt3DCore --exclude-module PySide6.QtQuick3D --exclude-module PySide6.QtPdf ^
@@ -45,7 +45,7 @@ rem   opengl32sw.dll - software OpenGL; the app draws with plain widgets and Dir
 rem   Qt Quick / QML - only pulled in by the on-screen (virtual) keyboard plugin
 rem   translations   - Qt's own translations, which the app doesn't load
 set "QT=dist\XiControl\_internal\PySide6"
-del /q "%QT%\opengl32sw.dll" "%QT%\Qt6Quick*.dll" "%QT%\Qt6Qml*.dll" "%QT%\Qt6VirtualKeyboard*.dll" "%QT%\Qt6OpenGL*.dll" 2>nul
+del /q "%QT%\opengl32sw.dll" "%QT%\Qt6Quick*.dll" "%QT%\Qt6Qml*.dll" "%QT%\Qt6VirtualKeyboard*.dll" 2>nul
 rmdir /s /q "%QT%\plugins\platforminputcontexts" "%QT%\translations" 2>nul
 
 rem the built program checks itself (widgets, video, images, encryption, HTTPS) before it is zipped

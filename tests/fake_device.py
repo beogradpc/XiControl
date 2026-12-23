@@ -111,6 +111,10 @@ def handle(req, dev=None):
         return dev["handle"](req)
     state = dev["state"]
     m, p = req.get("method"), req.get("params")
+    if "legacy" in dev:      # an older device: plain miIO methods instead of MIoT properties
+        res = dev["legacy"](state, m, p)
+        if res is not None:
+            return res
     if m == "miIO.info":
         return {"model": dev["model"], "fw_ver": "1.0.0", "mac": "AA:BB:CC:DD:EE:FF",
                 "netif": {"localIp": "127.0.0.1"}}

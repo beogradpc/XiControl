@@ -272,28 +272,49 @@ class LegacySummary:
             return None
         return data[pw["key"]] == pw["on_value"]
 
+    def power_key(self) -> str:
+        return (self.profile.get("power") or {}).get("key", "power")
+
+    @staticmethod
+    def field_text(value, mapping, unit: str) -> str:
+        """One reading as text: mapped values by their names, tenths as decimals, the rest with their unit."""
+        if isinstance(mapping, dict):
+            return str(mapping.get(value, value))
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return f"{value} {unit}".strip()
+        if mapping == "tenth":
+            return f"{value / 10:.1f} {unit}".strip()
+        if mapping == "area":
+            return f"{value / 1_000_000:.1f} m²"
+        if unit == "s":
+            hours, minutes = divmod(int(value) // 60, 60)
+            return f"{hours} h {minutes} min" if hours else f"{minutes} min"
+        return f"{value} {unit}".strip()
+
     def metric_values(self, data: dict, limit: int = MAX_METRICS) -> list[tuple[str, str, str]]:
         out = []
         for key, title, mapping, unit in self.profile["fields"]:
-            if key not in data or key == "power":
+            if key not in data or key == self.power_key() or data[key] in (None, ""):
                 continue
-            v = data[key]
-            text = str(mapping.get(v, v)) if isinstance(mapping, dict) else f"{v} {unit}".strip()
-            out.append(("", title, text))
+            out.append(("", title, self.field_text(data[key], mapping, unit)))
         return out[:limit]
 
     def status_text(self, data: dict, battery: bool = True) -> str:
         parts = []
+        pw = self.profile.get("power") or {}
         for key, _title, mapping, unit in self.profile["fields"][:2]:
-            if key not in data:
+            if key not in data or data[key] in (None, ""):
                 continue
             v = data[key]
             if isinstance(mapping, dict):
                 parts.append(str(mapping.get(v, v)))
-            elif key == "power":
-                parts.append("On" if v == "on" else "Off")
+            elif key == pw.get("key", "power"):
+                parts.append("On" if v == pw.get("on_value", "on") else "Off")
             elif unit == "%" and key == "battery":
-                parts.append(f"{v}% battery")
+                if battery:
+                    parts.append(f"{v}% battery")
+            elif unit == "%":
+                parts.append(f"{v}%")
             else:
-                parts.append(f"{v}{unit if unit != '%' else '%'}")
+                parts.append(self.field_text(v, mapping, unit))
         return " · ".join(parts)

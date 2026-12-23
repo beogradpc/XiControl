@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 
-from xc.miio import broadcast_for
+from xc.miio import broadcast_for, sweep_addresses
 
 
 def _entries():
@@ -49,3 +49,21 @@ def local_networks() -> list | None:
         return nets
     except Exception:  # noqa: BLE001
         return None
+
+
+def sweep_targets(known: list[dict] | None = None, hosts: bool = True) -> list[str]:
+    """Addresses that each get a hello of their own during a scan: the addresses the known devices had
+    last time and, with hosts=True, every host of the networks this PC is connected to (up to a /22 each)."""
+    nets = local_networks() or []
+    first = []
+    for d in known or []:
+        ip = d.get("ip") or ""
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if addr.version == 4 and any(addr in n for n in nets) and ip not in first:
+            first.append(ip)
+    if not hosts:
+        return first
+    return first + [a for a in sweep_addresses(nets) if a not in first]

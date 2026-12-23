@@ -36,7 +36,7 @@ def _single_instance(key: str):
     return server
 
 
-def selftest() -> int:
+def selftest(video_file=None) -> int:
     """`XiControl.exe --selftest`: checks that a built copy has everything it needs (Qt widgets, video,
     images, encryption, HTTPS, QR codes) without opening a window. Exit code 0 = OK; details go to the log."""
     checks = {}
@@ -60,6 +60,37 @@ def selftest() -> int:
         player.setVideoOutput(QVideoWidget())
         if not QMediaFormat().supportedVideoCodecs(QMediaFormat.Decode):
             raise RuntimeError("no video decoders (FFmpeg plugin missing)")
+
+    def decode_file():
+        from PySide6.QtCore import QEventLoop, QTimer, QUrl
+        from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
+        if not os.path.isfile(video_file):
+            raise RuntimeError("Video file does not exist.")
+        loop = QEventLoop()
+        player, sink = QMediaPlayer(), QVideoSink()
+        player.setVideoSink(sink)
+        decoded = False
+
+        def frame_ready(frame):
+            nonlocal decoded
+            if frame.isValid() and not frame.toImage().isNull():
+                decoded = True
+                loop.quit()
+
+        sink.videoFrameChanged.connect(frame_ready)
+        player.errorOccurred.connect(lambda *_: loop.quit())
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        timer.start(15000)
+        player.setSource(QUrl.fromLocalFile(os.path.abspath(video_file)))
+        player.play()
+        if not decoded and player.error() == QMediaPlayer.Error.NoError:
+            loop.exec()
+        timer.stop()
+        player.stop()
+        if not decoded:
+            raise RuntimeError(player.errorString() or "No decoded video frame within 15 seconds.")
 
     def images():
         from PySide6.QtGui import QImageReader
@@ -91,6 +122,8 @@ def selftest() -> int:
     for name, fn in (("widgets", widgets), ("video", video), ("images", images), ("encryption", crypto),
                      ("https", https), ("qr code", qr_code), ("recordings", recordings)):
         check(name, fn)
+    if video_file is not None:
+        check("decode file", decode_file)
     for name, result in checks.items():
         log.info("selftest %-10s %s", name, result)
     return 0 if all(r == "ok" for r in checks.values()) else 1
@@ -116,7 +149,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("XiControl")
     if "--selftest" in sys.argv[1:]:
-        return selftest()
+        args = sys.argv[sys.argv.index("--selftest") + 1:]
+        return selftest(args[0] if args else None)
     server = _single_instance("XiControl-" + (os.environ.get("USERNAME") or os.environ.get("USER") or "user"))
     if server is None:
         log.info("XiControl is already running - brought it to the front")

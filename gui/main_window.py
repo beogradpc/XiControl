@@ -26,7 +26,7 @@ from .home import HomePage
 from .hub import Hub
 from .icon import app_icon
 from .login_dialog import LoginDialog
-from .net import broadcast_targets, local_networks
+from .net import broadcast_targets, local_networks, sweep_targets
 from .pair_dialog import QrPairDialog
 from .tray import Tray
 from .workers import run_task
@@ -701,6 +701,18 @@ class MainWindow(QMainWindow):
                  on_error=lambda e: QMessageBox.warning(self, info.get("name") or "Device",
                                                         f"{command['label']} failed:\n{friendly(e)}"), owner=self)
 
+    def set_pinned(self, did, on):
+        """Pinned devices are shown first on the home screen, in a group of their own."""
+        info = self.cfg.device(did)
+        if not info:
+            return
+        if on:
+            info["pinned"] = True
+        else:
+            info.pop("pinned", None)
+        self.cfg.save()
+        self.home.set_pinned(did, bool(on))
+
     def set_tray(self, did, on):
         info = self.cfg.device(did)
         if not info:
@@ -1104,26 +1116,34 @@ class MainWindow(QMainWindow):
         self.cfg.save()
         self.toast(f"Updated the address of {len(updates)} device(s)")
 
-    def background_scan(self):
-        """At start-up: find devices on the network and fix IP addresses that changed."""
+    def background_scan(self, sweep: bool = False):
+        """At start-up: find devices on the network and fix IP addresses that changed. First a broadcast
+        (and a hello to the addresses the devices had last time); only if a device that should be on this
+        network stays silent is every address of the network asked once (`sweep`)."""
         if not any(d.get("token") for d in self.cfg.devices):
             return
 
         def done(found: dict):
-            by_id = {v: k for k, v in found.items()}
-            updates = {}
+            by_id = {v & 0xFFFFFFFF: k for k, v in found.items()}
+            updates, missing = {}, 0
             for d in self.cfg.devices:
                 try:
-                    dev_id = int(str(d.get("did")))
+                    dev_id = int(str(d.get("did"))) & 0xFFFFFFFF
                 except ValueError:
                     continue
-                if dev_id in by_id and d.get("ip") != by_id[dev_id]:
-                    updates[str(d["did"])] = by_id[dev_id]
+                if dev_id in by_id:
+                    if d.get("ip") != by_id[dev_id]:
+                        updates[str(d["did"])] = by_id[dev_id]
+                elif d.get("token") and self.controller(d).mode != "cloud" and self.controller(d).on_local_network():
+                    missing += 1
             self._apply_ip_updates(updates)
             if updates:
                 self.hub.poll_all()
+            if missing and not sweep:
+                self.background_scan(sweep=True)
 
-        run_task(discover, 3.0, targets=broadcast_targets(), on_done=done, owner=self)
+        run_task(discover, 3.0, targets=broadcast_targets(),
+                 sweep=sweep_targets(self.cfg.devices, hosts=sweep), on_done=done, owner=self)
 
     # -- settings ---------------------------------------------------------------------------------------
     def settings(self):

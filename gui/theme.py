@@ -52,7 +52,13 @@ QLabel#StatValue {{ font-size: 15pt; font-weight: 600; }}
 QLabel#TileName {{ font-size: 10.5pt; font-weight: 600; }}
 QLabel#TileStatus {{ color: {p['muted']}; font-size: 9pt; }}
 QLabel#TileStatusBad {{ color: {p['bad']}; font-size: 9pt; }}
+QLabel#TileStatusWarn {{ color: {p['warn']}; font-size: 9pt; }}
 QLabel#TileMetrics {{ font-size: 9.5pt; }}
+QLabel#TileRoom {{ color: {p['muted']}; font-size: 8pt; padding-top: 3px; }}
+QLabel#Star {{ color: {p['warn']}; font-size: 10pt; padding: 1px 0px; }}
+QLabel#BadgeWarn {{ background: {p['warn_soft']}; color: {p['warn']}; border-radius: 9px; font-size: 9pt; font-weight: 700; }}
+QLabel#GroupHead {{ font-size: 11.5pt; font-weight: 700; }}
+QLabel#GroupCount {{ color: {p['muted']}; font-size: 9pt; padding-top: 2px; }}
 QLabel#StateOn {{ color: {p['on_accent']}; background: {p['accent']}; border-radius: 10px; padding: 3px 12px; font-size: 8.5pt; font-weight: 600; }}
 QLabel#StateOff {{ color: {p['muted']}; background: {p['fill2']}; border-radius: 10px; padding: 3px 12px; font-size: 8.5pt; font-weight: 600; }}
 QLabel#NewDot {{ color: #E5484D; font-size: 8pt; }}
@@ -87,8 +93,7 @@ QProgressBar#Life[low="true"]::chunk {{ background: {p['bad']}; }}
 QLabel#GroupTitle {{ font-weight: 600; padding-top: 6px; }}
 QLabel#Toast {{ background: {p['text']}; color: {p['bg']}; border-radius: 18px; padding: 9px 18px; }}
 QFrame#Card {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 18px; }}
-QFrame#Tile {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 18px; }}
-QFrame#Tile:hover {{ border-color: {p['accent']}; }}
+QFrame#Tile {{ background: transparent; border: none; }}
 QFrame#Stat {{ background: {p['fill']}; border: none; border-radius: 14px; }}
 QFrame#Sep {{ background: {p['border']}; max-height: 1px; min-height: 1px; border: none; }}
 QPushButton {{ background: {p['fill']}; border: none; border-radius: 12px; padding: 8px 16px; }}

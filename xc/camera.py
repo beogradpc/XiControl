@@ -23,6 +23,8 @@ import http.server
 import io
 import json
 import logging
+import math
+from collections import OrderedDict
 import os
 import platform
 import re
@@ -335,10 +337,11 @@ def parse_recording(text: str, base: str) -> tuple[list[dict], str, str | None]:
       * the address of the first quality, if this playlist is only a list of qualities."""
     parts: list[dict] = []
     out: list[str] = []
+    duration = None
     key, iv, seq, variant, variant_next = None, None, 0, None, False
 
     def add(link: str, init: bool) -> int:
-        parts.append({"url": urljoin(base, link), "key": key, "init": init,
+        parts.append({"url": urljoin(base, link), "key": key, "init": init, "duration": duration,
                       "iv": iv if iv is not None else seq.to_bytes(16, "big")})
         return len(parts) - 1
 
@@ -346,6 +349,12 @@ def parse_recording(text: str, base: str) -> tuple[list[dict], str, str | None]:
         line = line.strip()
         if not line:
             continue
+        if line.startswith("#EXTINF:"):
+            try:
+                seconds = float(line.partition(":")[2].partition(",")[0])
+                duration = seconds if math.isfinite(seconds) and seconds > 0 else None
+            except ValueError:
+                duration = None
         if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
             try:
                 seq = int(line.split(":", 1)[1])
@@ -377,6 +386,7 @@ def parse_recording(text: str, base: str) -> tuple[list[dict], str, str | None]:
         else:
             out.append(f"{add(line, False)}.ts")
             seq += 1
+            duration = None
     return parts, "\n".join(out) + "\n", variant
 
 
@@ -414,6 +424,10 @@ def piece_kind(data: bytes) -> str:
     return "fmp4" if not first else ""
 
 
+class _ViewerClosed(CameraError):
+    pass
+
+
 class WebRtcBridge:
     """The app's local HTTP endpoint for video (127.0.0.1 only; every address contains a random secret):
       * WHEP - go2rtc posts its WebRTC offer here, the answer comes from the camera through the Mi cloud;
@@ -424,9 +438,15 @@ class WebRtcBridge:
         self.resolve = resolve
         self.secret = secrets.token_urlsafe(12)
         self.sessions: dict[str, str] = {}     # did -> session id of the running stream
+        self._session_lock = threading.Lock()
+        self._pending = {}
+        self._stopped = False
         self.errors: dict[str, str] = {}       # did -> why the last attempt failed
         self._recordings: dict[str, dict] = {}  # id -> the pieces of one recording (see recording_url)
         self._rec_lock = threading.Lock()
+        self._cache = OrderedDict()
+        self._cache_bytes = 0
+        self._latest_recording = None
         bridge = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -447,6 +467,9 @@ class WebRtcBridge:
                 did = parts[2]
                 try:
                     answer = bridge.answer(did, offer)
+                except _ViewerClosed:
+                    self.send_error(409)
+                    return
                 except Exception as exc:  # noqa: BLE001 - reported to the viewer through bridge.errors
                     bridge.errors[did] = str(exc) or exc.__class__.__name__
                     log.info("WebRTC for camera %s failed: %s", did, exc.__class__.__name__)
@@ -464,13 +487,19 @@ class WebRtcBridge:
                 if len(parts) != 4 or parts[0] != "rec" or parts[1] != bridge.secret:
                     self.send_error(404)
                     return
+                if parts[3] == "video.mp4":
+                    with bridge._rec_lock:
+                        direct = bridge._recordings.get(parts[2], {}).get("direct")
+                    if direct:
+                        self.serve_mp4(direct)
+                        return
                 try:
                     data, ctype = bridge.recording_file(parts[2], parts[3])
                 except (KeyError, IndexError, ValueError):
                     self.send_error(404)
                     return
                 except Exception as exc:  # noqa: BLE001 - the player then shows "the stream stopped"
-                    log.info("recording piece %s failed: %s: %s", parts[3], exc.__class__.__name__, exc)
+                    log.info("recording piece failed: %s", exc.__class__.__name__)
                     self.send_error(502)
                     return
                 start, end, status = 0, len(data) - 1, 200
@@ -504,6 +533,34 @@ class WebRtcBridge:
                 except OSError:
                     pass  # the player was closed in the middle of a download
 
+            def serve_mp4(self, url):
+                # Keep signed cloud URLs out of the multimedia backend and its diagnostic output.
+                request_headers = {"Accept-Encoding": "identity"}
+                if self.headers.get("Range"):
+                    request_headers["Range"] = self.headers["Range"]
+                started = False
+                try:
+                    with requests.get(url, headers=request_headers, stream=True, timeout=(10, 30)) as response:
+                        if response.status_code not in (200, 206, 416):
+                            self.send_error(502)
+                            return
+                        self.send_response(response.status_code)
+                        self.send_header("Content-Type", "video/mp4")
+                        self.send_header("Cache-Control", "no-store")
+                        for name in ("Accept-Ranges", "Content-Length", "Content-Range"):
+                            if name in response.headers:
+                                self.send_header(name, response.headers[name])
+                        self.end_headers()
+                        started = True
+                        for chunk in response.iter_content(64 * 1024):
+                            self.wfile.write(chunk)
+                except (requests.RequestException, OSError):
+                    if not started:
+                        try:
+                            self.send_error(502)
+                        except OSError:
+                            pass
+
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
         self.port = self._server.server_address[1]
@@ -515,15 +572,39 @@ class WebRtcBridge:
     def answer(self, did: str, offer: str) -> str:
         cloud, model, spec = self.resolve(did)
         self.errors.pop(did, None)
-        old = self.sessions.pop(did, None)
-        if old:
-            stop_webrtc(cloud, did, spec, old)
-        answer, session_id = start_webrtc(cloud, did, model, spec, offer)
-        self.sessions[did] = session_id
-        return answer
+        ticket = object()
+        with self._session_lock:
+            if self._stopped:
+                raise _ViewerClosed("Viewer closed.")
+            self._pending[did] = ticket
+            old = self.sessions.pop(did, None)
+        try:
+            if old:
+                stop_webrtc(cloud, did, spec, old)
+            answer, session_id = start_webrtc(cloud, did, model, spec, offer)
+        except Exception:
+            with self._session_lock:
+                if self._pending.get(did) is not ticket:
+                    raise _ViewerClosed("Viewer closed.") from None
+                self._pending.pop(did)
+            raise
+        with self._session_lock:
+            if self._pending.get(did) is ticket:
+                self._pending.pop(did)
+                self.sessions[did] = session_id
+                return answer
+        stop_webrtc(cloud, did, spec, session_id)
+        raise _ViewerClosed("Viewer closed.")
+
+    def detach_session(self, did: str):
+        with self._session_lock:
+            self._pending.pop(str(did), None)
+            return self.sessions.pop(str(did), None)
 
     def close_session(self, did: str, timeout: int = 10) -> None:
-        session_id = self.sessions.pop(str(did), None)
+        self.finish_session(did, self.detach_session(did), timeout)
+
+    def finish_session(self, did, session_id, timeout=10):
         if not session_id:
             return
         try:
@@ -534,8 +615,10 @@ class WebRtcBridge:
 
     # -- recordings ---------------------------------------------------------------------------------
     @staticmethod
-    def _get(url: str, timeout: int = 30) -> requests.Response:
-        r = requests.get(url, timeout=timeout)
+    def _get(url: str, timeout: int = 30, *, stream=False) -> requests.Response:
+        r = requests.get(url, timeout=timeout, stream=stream)
+        if r.status_code != 200:
+            r.close()
         if r.status_code in (401, 403):
             raise CameraError("The Mi account session has expired - sign in again to play recordings")
         if r.status_code != 200:
@@ -548,65 +631,104 @@ class WebRtcBridge:
         fetch() -> the recording's (signed) playlist address at the Mi cloud. Blocks while the playlist and
         the first piece are loaded; the other pieces follow in the background, ahead of the player."""
         url = fetch()
-        r = self._get(url, 20)
-        if "#EXTM3U" not in r.text[:200]:
-            # e.g. battery cameras without cloud storage: the event is listed, its video stays on the camera
-            raise CameraError("The Mi cloud has no video for this event. Cameras without cloud storage keep "
-                              "their recordings on the camera itself - watch those in the Xiaomi Home app.")
-        parts, playlist, variant = parse_recording(r.text, url)
-        if variant and not parts:  # only a list of qualities: take the first one
-            r = self._get(variant, 20)
-            parts, playlist, _v = parse_recording(r.text, variant)
+        direct = None
+        for depth in range(4):
+            with self._get(url, 20, stream=True) as response:
+                chunks = response.iter_content(4096)
+                first = next(chunks, b"")
+                if first[4:8] in (b"ftyp", b"moov", b"wide"):
+                    direct = response.url
+                    break
+                if not first.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"#EXTM3U"):
+                    raise CameraError("The Mi cloud has no video for this event. If the recording is on the "
+                                      "camera's memory card, open it in Xiaomi Home or copy it to this PC.")
+                manifest = bytearray(first)
+                for chunk in chunks:
+                    manifest.extend(chunk)
+                    if len(manifest) > 4 * 1024 * 1024:
+                        raise CameraError("The recording playlist is too large.")
+                parts, playlist, variant = parse_recording(manifest.decode("utf-8-sig"), response.url)
+            if parts or not variant:
+                break
+            url = variant
+        else:
+            raise CameraError("The recording playlist contains too many nested variants.")
+        rid = secrets.token_urlsafe(9)
+        base = f"http://127.0.0.1:{self.port}/rec/{self.secret}/{rid}/"
+        if direct:
+            self._remember(rid, {"direct": direct})
+            return base + "video.mp4"
         media = [i for i, p in enumerate(parts) if not p["init"]]
         if not media:
             raise CameraError("This recording is empty")
-        rid = secrets.token_urlsafe(9)
-        rec = {"parts": parts, "playlist": playlist, "concat": "", "kind": "", "data": {}, "keys": {},
-               "lock": threading.Lock(), "at": time.monotonic()}
-        with self._rec_lock:
-            # one recording's pieces at a time are kept in memory; old entries go after a while
-            for old_rid, old in list(self._recordings.items()):
-                old["data"] = {}
-                if rec["at"] - old["at"] > RECORDING_KEEP_SECONDS:
-                    del self._recordings[old_rid]
-            self._recordings[rid] = rec
+        rec = {"parts": parts, "playlist": playlist, "concat": "", "keys": {}, "lock": threading.Lock()}
+        self._remember(rid, rec)
         kind = piece_kind(self._piece(rid, media[0]))
-        rec["kind"] = kind
-        base = f"http://127.0.0.1:{self.port}/rec/{self.secret}/{rid}/"
+        if kind == "fmp4":
+            rec["playlist"] = re.sub(r"^(\d+)\.ts$", r"\1.m4s", playlist, flags=re.MULTILINE)
         threading.Thread(target=self._prefetch, args=(rid,), name="recording", daemon=True).start()
         if kind == "mp4" and len(media) == len(parts):
             # every piece is a film of its own: the player gets them as a chain, not as one stream
-            rec["concat"] = "ffconcat version 1.0\n" + "".join(f"file '{i}.mp4'\n" for i in media)
+            durations_known = all(parts[i]["duration"] for i in media)
+            rows = ["ffconcat version 1.0"]
+            for i in media:
+                rows.append(f"file '{i}.mp4'")
+                if durations_known:
+                    rows.append(f"duration {parts[i]['duration']:.6f}")
+            rec["concat"] = "\n".join(rows) + "\n"
             return base + "index.ffconcat"
         return base + "index.m3u8"
+
+    def _remember(self, rid, recording):
+        now = time.monotonic()
+        with self._rec_lock:
+            for old in list(self._recordings):
+                if now - self._recordings[old]["at"] > RECORDING_KEEP_SECONDS:
+                    del self._recordings[old]
+                    for key in [k for k in self._cache if k[0] == old]:
+                        self._cache_bytes -= len(self._cache.pop(key))
+            recording["at"] = now
+            self._recordings[rid] = recording
+            self._latest_recording = rid
 
     def _piece(self, rid: str, n: int) -> bytes:
         """One piece of a recording, decrypted. Downloaded once; a second asker waits for the first."""
         rec = self._recordings[rid]
         part = rec["parts"][n]
-        data = rec["data"].get(n)
-        if data is not None:  # already here: don't wait while the next piece is being downloaded
-            return data
+        key = (rid, n)
+        with self._rec_lock:
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._cache.move_to_end(key)
+                return cached
         with rec["lock"]:
-            data = rec["data"].get(n)
-            if data is None:
-                data = self._get(part["url"], 60).content
-                if part["key"]:
-                    key = rec["keys"].get(part["key"])
-                    if key is None:
-                        key = rec["keys"][part["key"]] = self._get(part["key"], 20).content
-                    data = decrypt_piece(data, key, part["iv"])
-                if self._recordings.get(rid) is rec:
-                    rec["data"][n] = data
+            with self._rec_lock:
+                data = self._cache.get(key)
+                if data is not None:
+                    self._cache.move_to_end(key)
+                    return data
+            data = self._get(part["url"], 60).content
+            if part["key"]:
+                secret = rec["keys"].get(part["key"])
+                if secret is None:
+                    secret = rec["keys"][part["key"]] = self._get(part["key"], 20).content
+                data = decrypt_piece(data, secret, part["iv"])
+            with self._rec_lock:
+                if rid in self._recordings and len(data) <= RECORDING_CACHE_BYTES:
+                    while self._cache and self._cache_bytes + len(data) > RECORDING_CACHE_BYTES:
+                        _, oldest = self._cache.popitem(last=False)
+                        self._cache_bytes -= len(oldest)
+                    self._cache[key] = data
+                    self._cache_bytes += len(data)
             return data
 
     def _prefetch(self, rid: str) -> None:
         try:
             rec = self._recordings[rid]
             for n in range(len(rec["parts"])):
-                newest = max(self._recordings.values(), key=lambda x: x["at"], default=None)
-                if newest is not rec or sum(len(d) for d in rec["data"].values()) > RECORDING_CACHE_BYTES:
-                    return
+                with self._rec_lock:
+                    if self._latest_recording != rid or self._cache_bytes >= RECORDING_CACHE_BYTES:
+                        return
                 self._piece(rid, n)
         except Exception as exc:  # noqa: BLE001 - the player's own request for that piece reports it
             log.debug("loading a recording ahead failed: %s", exc)
@@ -619,11 +741,19 @@ class WebRtcBridge:
         if name == "index.ffconcat":
             return rec["concat"].encode("utf-8"), "text/plain"
         number, _, ext = name.partition(".")
-        if not number.isdigit():
+        if not number.isdigit() or ext not in ("mp4", "ts", "m4s"):
             raise KeyError(name)
-        return self._piece(rid, int(number)), "video/mp4" if ext == "mp4" else "video/mp2t"
+        return self._piece(rid, int(number)), "video/mp4" if ext in ("mp4", "m4s") else "video/mp2t"
 
     def stop(self):
+        with self._session_lock:
+            self._stopped = True
+            self._pending.clear()
+        with self._rec_lock:
+            self._latest_recording = None
+            self._recordings.clear()
+            self._cache.clear()
+            self._cache_bytes = 0
         try:
             self._server.shutdown()
             self._server.server_close()

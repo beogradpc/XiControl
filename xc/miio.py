@@ -250,18 +250,57 @@ def broadcast_for(addr: str, prefix: int) -> str | None:
     return str(ipaddress.ip_network(f"{addr}/{prefix}", strict=False).broadcast_address)
 
 
+SWEEP_MAX_HOSTS = 1022      # per network: a /22 at most - larger ones are only reached by broadcast
+SWEEP_TOTAL = 2048
+
+
+def sweep_addresses(networks) -> list[str]:
+    """Every host address of the given networks (ipaddress networks or "a.b.c.d/n" texts) that is worth a
+    hello of its own. Many devices - and some routers and Wi-Fi extenders - never answer a broadcast."""
+    out: dict[str, None] = {}            # in order, each address once (two adapters can be on one network)
+    for net in networks or []:
+        try:
+            net = ipaddress.ip_network(str(net), strict=False)
+        except ValueError:
+            continue
+        if net.version != 4 or net.num_addresses - 2 > SWEEP_MAX_HOSTS or net.num_addresses < 4:
+            continue
+        for host in net.hosts():
+            if len(out) >= SWEEP_TOTAL:
+                return list(out)
+            out[str(host)] = None
+    return list(out)
+
+
+def same_device(did, device_id: int) -> bool:
+    """Is the device that answered with this ID the one the Mi account calls `did`? The answer only
+    carries the lower 32 bits of the ID."""
+    try:
+        return int(str(did)) & 0xFFFFFFFF == int(device_id) & 0xFFFFFFFF
+    except (TypeError, ValueError):
+        return False
+
+
 def discover(timeout: float = 4.0, extra_targets: list[str] | None = None,
-             targets: list[str] | None = None) -> dict[str, int]:
+             targets: list[str] | None = None, sweep: list[str] | None = None) -> dict[str, int]:
     """Broadcast a hello and return {ip: device_id} for every miIO device that answers.
-    `targets` replaces the guessed broadcast addresses (e.g. ones computed from real netmasks)."""
+    `targets` replaces the guessed broadcast addresses (e.g. ones computed from real netmasks).
+    `sweep` are single addresses (see sweep_addresses) that each get a hello of their own, a few at a
+    time, for the devices that don't answer a broadcast."""
     found: dict[str, int] = {}
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.settimeout(0.3)
     targets = list(dict.fromkeys((targets or _local_broadcasts()) + list(extra_targets or [])))
+    singles = [a for a in dict.fromkeys(sweep or []) if a not in targets]
+    # two rounds over the single addresses, both finished well before the time is up
+    rounds = singles * 2 if timeout >= 2.0 else singles
+    per_tick = max(32, int(len(rounds) / max(1.0, timeout * 0.6) * 0.06) + 1)
+    sent = 0
     try:
         end = time.monotonic() + timeout
         next_send = 0.0
+        sock.settimeout(0.05 if rounds else 0.3)
         while time.monotonic() < end:
             if time.monotonic() >= next_send:
                 for t in targets:
@@ -270,6 +309,14 @@ def discover(timeout: float = 4.0, extra_targets: list[str] | None = None,
                     except OSError:
                         pass
                 next_send = time.monotonic() + 1.2
+            for addr in rounds[sent:sent + per_tick]:
+                try:
+                    sock.sendto(HELLO, (addr, PORT))
+                except OSError:
+                    pass
+            sent += per_tick
+            if sent >= len(rounds):
+                sock.settimeout(0.3)
             try:
                 data, (ip, _port) = sock.recvfrom(1024)
             except (socket.timeout, TimeoutError):
